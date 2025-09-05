@@ -1,0 +1,23 @@
+[
+  {
+    "roomId": "1",
+    "winner": "khaled",
+    "scores": {
+      "A": 10,
+      "B": 0
+    },
+    "players": [
+      {
+        "id": "Xly4hK9irCggrf4nAAAL",
+        "name": "khaled",
+        "role": "A"
+      },
+      {
+        "id": "D1eCllArjsbGSIDxAAAN",
+        "name": "ahmed",
+        "role": "B"
+      }
+    ],
+    "timestamp": "2025-09-05T01:31:17.335Z"
+  }
+]
