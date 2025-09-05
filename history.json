@@ -1,0 +1,47 @@
+[
+  {
+    "id": 1,
+    "players": [
+      {
+        "name": "khaled",
+        "score": 50
+      },
+      {
+        "name": "ahmed",
+        "score": 40
+      }
+    ],
+    "winner": "khaled",
+    "date": "2025-09-05T19:19:43.625Z"
+  },
+  {
+    "id": 2,
+    "players": [
+      {
+        "name": "khaled",
+        "score": 20
+      },
+      {
+        "name": "ahmed",
+        "score": 20
+      },
+      {
+        "name": "hendy",
+        "score": 20
+      }
+    ],
+    "winner": "Draw",
+    "date": "2025-09-05T19:42:12.637Z"
+  },
+  {
+    "id": 3,
+    "players": [
+      {
+        "name": "khaled",
+        "score": 20
+      }
+    ],
+    "winner": "khaled",
+    "date": "2025-09-05T19:50:25.008Z"
+  }
+]

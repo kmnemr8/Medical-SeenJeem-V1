@@ -1,23 +1,23 @@
 [
   {
     "roomId": "1",
-    "winner": "khaled",
+    "winner": "Draw",
     "scores": {
       "A": 10,
-      "B": 0
+      "B": 10
     },
     "players": [
       {
-        "id": "Xly4hK9irCggrf4nAAAL",
+        "id": "A8hg1uXrYzxT4LhrAAAB",
         "name": "khaled",
         "role": "A"
       },
       {
-        "id": "D1eCllArjsbGSIDxAAAN",
+        "id": "UDKWc6vHAUkVIOm5AAAD",
         "name": "ahmed",
         "role": "B"
       }
     ],
-    "timestamp": "2025-09-05T01:31:17.335Z"
+    "timestamp": "2025-09-05T15:27:18.218Z"
   }
 ]

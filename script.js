@@ -1,12 +1,14 @@
 /* script.js
-   - Multiplayer & Single Player (training) Q&A game
-   - Lifelines, timer, custom banks, sounds, explanations, leaderboard
+   Multiplayer & Single Player Q&A game
+   - Server switches turn ONLY on "next"
+   - Lifelines fixed & gated by current-turn player
+   - Auto pass to next after delay if current player doesn't press
 */
 
 const socket = io();
 let roomId = null;
 let playerName = null;
-let myRole = null; // "A" أو "B"
+let myRole = null;
 let isMaster = false;
 let isSinglePlayer = false;
 
@@ -22,6 +24,7 @@ const roomSetupEl = document.getElementById("roomSetup");
 const joinRoomBtn = document.getElementById("joinRoomBtn");
 const playerNameInput = document.getElementById("playerNameInput");
 const roomIdInput = document.getElementById("roomIdInput");
+const maxPlayersInput = document.getElementById("maxPlayersInput");
 const roleInfo = document.getElementById("roleInfo");
 
 const startBtn = document.getElementById("startBtn");
@@ -57,6 +60,11 @@ const usePassBtn = document.getElementById("usePass");
 const useConsultBtn = document.getElementById("useConsult");
 const finalText = document.getElementById("finalText");
 
+// ⭐ لوحة اللاعبين
+const playersListEl = document.getElementById("playersList");
+const playersPanelEl = document.getElementById("playersPanel");
+
+// الأصوات
 const soundCorrect = document.getElementById("soundCorrect");
 const soundWrong = document.getElementById("soundWrong");
 const soundTimeout = document.getElementById("soundTimeout");
@@ -72,16 +80,22 @@ let currentChoices = [];
 let timeLimit = 30;
 let timer = null;
 let timeLeft = 0;
-let players = { A: "Player A", B: "Player B" };
-let scores = { A: 0, B: 0 };
-let turn = "A";
-let lifelines = {
-  A: { fifty: true, pass: true, consult: true },
-  B: { fifty: true, pass: true, consult: true },
-};
-let lastInitState = null;
+let players = {};
+let scores = {};
+let lifelines = {};
 let isMuted = false;
 let showExplanation = true;
+
+// الدور
+let playersOrder = [];
+let turnIndex = 0;
+let turn = null;
+
+let lastInitState = null;
+
+// Auto next delay
+let autoNextTimer = null;
+const autoNextDelay = 10000; // 10 ثواني (قابلة للتعديل)
 
 // ---------- helpers ----------
 function shuffle(arr) {
@@ -95,52 +109,162 @@ function shuffle(arr) {
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
+function uniqueQuestions(questions) {
+  const seen = new Set();
+  return questions.filter((q) => {
+    if (seen.has(q.question)) return false;
+    seen.add(q.question);
+    return true;
+  });
+}
 
-// ---------- Mode Selection ----------
+// ---------- لوحة اللاعبين ----------
+function updatePlayersPanel() {
+  playersListEl.innerHTML = "";
+  Object.keys(players).forEach(role => {
+    let icon = "";
+    if (role === "A") icon += "👑 ";
+    if (role === turn) icon += "🎮 ";
+
+    // ✨ الاسم + النقاط جنب بعض
+    const score = scores[role] ?? 0;
+    const li = document.createElement("li");
+    li.textContent = `${icon}${players[role]} (${score})`;
+
+    if (role === "A") li.classList.add("player-a");
+    else if (role === "B") li.classList.add("player-b");
+    else li.classList.add("player-other");
+
+    if (role === turn) li.classList.add("active-turn");
+
+    playersListEl.appendChild(li);
+  });
+  playersPanelEl?.classList?.remove("hidden");
+}
+
+
+function updateLifelineButtons() {
+  use50Btn.disabled = !(myRole === turn && lifelines[turn]?.fifty);
+  usePassBtn.disabled = !(myRole === turn && lifelines[turn]?.pass);
+  useConsultBtn.disabled = !(myRole === turn && lifelines[turn]?.consult);
+}
+
+function lockQuestionUI() {
+  choicesEl.querySelectorAll("button").forEach((b) => b.classList.add("disabled"));
+  use50Btn.disabled = true;
+  usePassBtn.disabled = true;
+  useConsultBtn.disabled = true;
+    if (isSinglePlayer) {
+    // في الفردي: أظهر زر Next بس من غير autoNext
+    nextBtn.classList.remove("hidden");
+    clearTimeout(autoNextTimer);
+  } else if (myRole === turn) {
+    nextBtn.classList.remove("hidden");
+    enableAutoNext();
+  }
+
+}
+
+function enableAutoNext() {
+  clearTimeout(autoNextTimer);
+  // ❌ ما نستخدمش autoNext في الفردي
+  if (!isSinglePlayer && myRole === turn) {
+    autoNextTimer = setTimeout(() => {
+      nextQuestion();
+    }, autoNextDelay);
+  }
+}
+
+
+// ...
+// (⚠️ بقية الكود كما في ملفك السابق تمامًا — نفس الأحداث، السوكيت، عرض الأسئلة، lifelines، الخ)
+// مع تعديل زر "التالي" ليوقف المؤقت عند الضغط.
+
+// ⭐ زر "التالي"
+nextBtn.addEventListener("click", () => {
+  if (isSinglePlayer || myRole === turn) {
+    clearTimeout(autoNextTimer);
+    nextQuestion();
+  }
+});
+
+// ...
+// (⚠️ باقي الكود لم يتغير — تحميل الأسئلة، الثيم، كتم الصوت، الخ)
+
+// ---------- اختيار الوضع ----------
+const modeSelectElExists = !!modeSelectEl;
+if (modeSelectElExists) {
 singleBtn.addEventListener("click", () => {
   isSinglePlayer = true;
   modeSelectEl.classList.add("hidden");
   setupEl.classList.remove("hidden");
-  players = { A: "You", B: "" }; // لاعب واحد فقط
+
+  // في الفردي: مفيش turns ولا playersOrder
+  players = { A: "You" };
+  playersOrder = []; // 🔥 فضية
   myRole = "A";
   isMaster = true;
+  scores = { A: 0 };
+  lifelines = { A: { fifty: true, pass: true, consult: true } };
+  turn = null; // 🔥 ملهاش لازمة في الفردي
+
+  updatePlayersPanel();
 });
 
-multiBtn.addEventListener("click", () => {
-  isSinglePlayer = false;
-  modeSelectEl.classList.add("hidden");
-  roomSetupEl.classList.remove("hidden");
-});
 
-// ---------- socket handlers (multiplayer فقط) ----------
+  multiBtn.addEventListener("click", () => {
+    isSinglePlayer = false;
+    modeSelectEl.classList.add("hidden");
+    roomSetupEl.classList.remove("hidden");
+  });
+}
+
+// ---------- socket ----------
 joinRoomBtn.addEventListener("click", () => {
   roomId = roomIdInput.value.trim();
   playerName = playerNameInput.value.trim();
+  const maxPlayers = parseInt(maxPlayersInput?.value || "2", 10);
   if (!roomId || !playerName) {
     alert("رجاءً اكتب اسمك ومعرّف الغرفة أولاً.");
     return;
   }
-  socket.emit("joinRoom", { roomId, playerName });
+  socket.emit("joinRoom", { roomId, playerName, maxPlayers });
 });
 
 socket.on("roomFull", () => {
-  alert("هذه الغرفة ممتلئة (لاعبان فقط). اختر رقم غرفة آخر.");
+  alert("هذه الغرفة ممتلئة.");
 });
 
 socket.on("playerRole", ({ role, playerName: name }) => {
   myRole = role;
   isMaster = role === "A";
   players[role] = name;
-  roleInfo.textContent = `✅ أنت ${name} (Player ${role})`;
+  scores[role] = 0;
+  lifelines[role] = { fifty: true, pass: true, consult: true };
+  roleInfo.textContent = `✅ أنت ${name} (${role})`;
   if (!isMaster) startBtn.disabled = true;
   setupEl.classList.remove("hidden");
   roomSetupEl.classList.add("hidden");
+  updatePlayersPanel();
 });
 
 socket.on("playersUpdate", ({ players: list }) => {
+  players = {};
   list.forEach((p) => {
     players[p.role] = p.name;
+    if (!(p.role in scores)) scores[p.role] = 0;
+    if (!(p.role in lifelines)) {
+      lifelines[p.role] = { fifty: true, pass: true, consult: true };
+    }
   });
+
+  playersOrder = list.map(p => p.role);
+  if (!turn) {
+    turn = playersOrder[0];
+    turnIndex = 0;
+  }
+
+  updatePlayersPanel();
   updateScoreboard();
 });
 
@@ -159,9 +283,9 @@ socket.on("gameEvent", (event) => {
   handleRemoteEvent(event);
 });
 
-// ---------- game state ----------
+// ---------- حالة اللعبة ----------
 function buildInitialState(numQuestions, difficulty) {
-  let pool = allQuestions.slice();
+  let pool = uniqueQuestions(allQuestions.slice());
   if (difficulty && difficulty !== "mixed") {
     pool = pool.filter((q) => q.difficulty === difficulty);
   }
@@ -169,21 +293,21 @@ function buildInitialState(numQuestions, difficulty) {
   pool = shuffle(pool).slice(0, numQuestions);
 
   return {
-    gamePool: pool,
-    currentIndex: 0,
-    currentQuestion: pool[0],
-    currentChoices: mapAndShuffleChoices(pool[0]),
-    scores: { A: 0, B: 0 },
-    lifelines: {
-      A: { fifty: true, pass: true, consult: true },
-      B: { fifty: true, pass: true, consult: true },
-    },
-    turn: "A",
-    players,
-    timeLimit,
-    roomId,
-    showExplanation,
-  };
+  gamePool: pool,
+  currentIndex: 0,
+  currentQuestion: pool[0],
+  currentChoices: mapAndShuffleChoices(pool[0]),
+  scores,
+  lifelines,
+  players,
+  playersOrder,
+  turn: isSinglePlayer ? null : playersOrder[0],
+  turnIndex: isSinglePlayer ? null : 0,
+  timeLimit,
+  roomId,
+  showExplanation,
+};
+
 }
 
 function mapAndShuffleChoices(q) {
@@ -203,13 +327,16 @@ function applyGameState(state) {
   currentChoices = state.currentChoices;
   scores = state.scores;
   lifelines = state.lifelines;
-  turn = state.turn;
   players = state.players;
+  playersOrder = state.playersOrder;
+  turn = state.turn;
+  turnIndex = state.turnIndex;
   timeLimit = state.timeLimit;
   showExplanation = state.showExplanation ?? true;
+  updatePlayersPanel();
 }
 
-// ---------- timer ----------
+// ---------- المؤقت ----------
 function startTimer() {
   clearInterval(timer);
   if (timeLimit <= 0) {
@@ -230,69 +357,58 @@ function startTimer() {
     timerEl.textContent = `⏱ ${timeLeft}s`;
     if (timeLeft <= 0) {
       clearInterval(timer);
-      const event = { type: "timeout" };
-      handleRemoteEvent(event);
-      if (!isSinglePlayer) socket.emit("gameEvent", { roomId, event });
+      // ⛔ أرسل "timeout" فقط من جهاز صاحب الدور
+      if (isSinglePlayer || myRole === turn) {
+        const event = { type: "timeout" };
+        handleRemoteEvent(event);
+        if (!isSinglePlayer) socket.emit("gameEvent", { roomId, event });
+      }
     }
   }, 1000);
 }
 
-// ---------- UI ----------
+// ---------- الواجهة ----------
 function updateScoreboard() {
-  teamANameEl.textContent = players.A;
-  scoreAEl.textContent = scores.A;
+  // خلي الاسم + النقاط في نفس السطر
+  teamANameEl.textContent = players.A ? `${players.A} (${scores.A ?? 0})` : "";
+  teamBNameEl.textContent = players.B ? `${players.B} (${scores.B ?? 0})` : "";
 
+  // أخفي خانة الـ turn في الملتي بلاير
   if (isSinglePlayer) {
-    teamBNameEl.textContent = "";
-    scoreBEl.textContent = "";
-    lifelinesBEl.textContent = "";
-    turnLabel.textContent = `Your Turn`;
+    turnLabel.textContent = "Single Player Mode";
   } else {
-    teamBNameEl.textContent = players.B;
-    scoreBEl.textContent = scores.B;
-    lifelinesBEl.innerHTML = `50:50 ${lifelines.B.fifty ? "●" : "✕"} · Pass ${lifelines.B.pass ? "●" : "✕"} · Consult ${lifelines.B.consult ? "●" : "✕"}`;
-    turnLabel.textContent = `Turn: ${turn === "A" ? players.A : players.B}`;
+    turnLabel.textContent = ""; // 🔥 مفيش Turn يتعرض
   }
 
-  lifelinesAEl.innerHTML = `50:50 ${lifelines.A.fifty ? "●" : "✕"} · Pass ${lifelines.A.pass ? "●" : "✕"} · Consult ${lifelines.A.consult ? "●" : "✕"}`;
   progressEl.textContent = `Q ${currentIndex + 1} / ${gamePool.length}`;
+
+  lifelinesAEl.textContent =
+    `50:50 ${lifelines.A?.fifty ? "●" : "✕"} · Pass ${lifelines.A?.pass ? "●" : "✕"} · Consult ${lifelines.A?.consult ? "●" : "✕"}`;
+
+  if (lifelines.B) {
+    lifelinesBEl.textContent =
+      `50:50 ${lifelines.B.fifty ? "●" : "✕"} · Pass ${lifelines.B.pass ? "●" : "✕"} · Consult ${lifelines.B.consult ? "●" : "✕"}`;
+  }
 }
 
+
+// ---------- عرض السؤال ----------
 function renderQuestion() {
   if (!currentQuestion) {
-    gameEl.classList.add("hidden");
-    gameOverEl.classList.remove("hidden");
-
-    if (isSinglePlayer) {
-      finalText.textContent = `Your Score: ${scores.A} / ${gamePool.length * 10}`;
-      // Save result to server
-      fetch("/api/saveSingle", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "single",
-          winner: players.A,
-          scores: { A: scores.A, B: 0 },
-          players: [{ role: "A", name: players.A }],
-          timestamp: new Date().toISOString()
-        })
+    if (isMaster && !isSinglePlayer) {
+      socket.emit("gameEvent", {
+        roomId,
+        event: { type: "gameOver", scores, winner: calcWinner() }
       });
-    } else {
-      let winner = "Draw";
-      if (scores.A > scores.B) winner = players.A;
-      else if (scores.B > scores.A) winner = players.B;
-      finalText.textContent = `${players.A} ${scores.A} — ${players.B} ${scores.B}. Winner: ${winner}`;
-      if (isMaster) {
-        socket.emit("gameEvent", {
-          roomId,
-          event: { type: "gameOver", scores, winner },
-        });
-      }
+    } else if (isSinglePlayer) {
+      showGameOver(calcWinner());
     }
     return;
   }
 
   updateScoreboard();
+  updatePlayersPanel();
+
   qCategoryEl.textContent = currentQuestion.category || "";
   qDifficultyEl.textContent = currentQuestion.difficulty?.toUpperCase() || "";
   questionTextEl.textContent = currentQuestion.question || "—";
@@ -305,69 +421,67 @@ function renderQuestion() {
     btn.className = "choice-btn";
     btn.innerText = c.text;
     btn.dataset.idx = idx;
-    btn.disabled = !isSinglePlayer && myRole !== turn;
+    btn.disabled = !isSinglePlayer && myRole !== turn; // الإجابة فقط لصاحب الدور
     btn.addEventListener("click", () => onChoiceClick(idx));
     choicesEl.appendChild(btn);
   });
 
-  // ✅ lifelines enabled logic
-  if (isSinglePlayer) {
-    use50Btn.disabled = !lifelines.A.fifty;
-    usePassBtn.disabled = !lifelines.A.pass;
-    useConsultBtn.disabled = !lifelines.A.consult;
-  } else {
-    use50Btn.disabled = !(myRole === turn && lifelines[turn].fifty);
-    usePassBtn.disabled = !(myRole === turn && lifelines[turn].pass);
-    useConsultBtn.disabled = !(myRole === turn && lifelines[turn].consult);
-  }
-
+  updateLifelineButtons();
   startTimer();
 }
+function calcWinner() {
+  let winner = "Draw";
+  const maxScore = Math.max(...Object.values(scores));
+  const winners = Object.keys(scores).filter(r => scores[r] === maxScore);
+  if (winners.length === 1) winner = players[winners[0]];
+  return winner;
+}
 
-// ---------- events ----------
+function showGameOver(winner) {
+  gameEl.classList.add("hidden");
+  gameOverEl.classList.remove("hidden");
+
+  if (isSinglePlayer) {
+    const totalQs = gamePool.length;
+    const correctCount = (scores.A || 0) / 10;
+    const percent = Math.round((correctCount / totalQs) * 100);
+    finalText.textContent = `✅ Training Finished!\nScore: ${correctCount}/${totalQs} (${percent}%)`;
+  } else {
+    finalText.textContent = `${Object.values(players).join(" · ")} | Winner: ${winner}`;
+  }
+}
+
+
+
+
+// ---------- الأحداث ----------
 function onChoiceClick(idx) {
   if (!isSinglePlayer && myRole !== turn) return;
-  const event = { type: "answer", idx };
-  handleRemoteEvent(event);
-  if (!isSinglePlayer) socket.emit("gameEvent", { roomId, event });
-}
 
-function nextQuestion() {
-  const event = { type: "next" };
-  handleRemoteEvent(event);
-  if (!isSinglePlayer) socket.emit("gameEvent", { roomId, event });
-}
-
-function handleLifeline(type) {
-  const event = { type: "lifeline", lifeline: type, player: turn };
-  handleRemoteEvent(event);
-  if (!isSinglePlayer) socket.emit("gameEvent", { roomId, event });
-}
-
-function handleRemoteEvent(event) {
-  if (event.type === "answer") {
+  if (isSinglePlayer) {
     clearInterval(timer);
-
-    const idx = event.idx;
     const chosen = currentChoices[idx];
+    const isCorrect = chosen.isCorrect;
+
+    // تلوين الإجابة
     const buttons = choicesEl.querySelectorAll("button");
     buttons.forEach((b) => b.classList.add("disabled"));
-
     buttons.forEach((b) => {
       const i = Number(b.dataset.idx);
       if (currentChoices[i].isCorrect) b.classList.add("correct");
       if (i === idx && !currentChoices[i].isCorrect) b.classList.add("wrong");
     });
 
-    if (chosen.isCorrect) {
-      scores.A += 10; // Single Player → فقط A
-      if (!isMuted) soundCorrect?.play().catch(() => {});
+    // النقاط
+    if (isCorrect) {
+      scores.A = (scores.A || 0) + 10;
       feedbackEl.style.color = "green";
       feedbackEl.textContent = "✅ Correct!";
+      if (!isMuted) soundCorrect?.play().catch(() => {});
     } else {
-      if (!isMuted) soundWrong?.play().catch(() => {});
       feedbackEl.style.color = "red";
       feedbackEl.textContent = "❌ Wrong!";
+      if (!isMuted) soundWrong?.play().catch(() => {});
     }
 
     if (showExplanation && currentQuestion.explanation) {
@@ -377,83 +491,186 @@ function handleRemoteEvent(event) {
       feedbackEl.appendChild(exp);
     }
 
-    nextBtn.classList.remove("hidden");
+    lockQuestionUI();
     updateScoreboard();
+    updatePlayersPanel(); // ✨ تحديث فوراً
+    return;
+  }
+
+  // multiplayer زي ما هو
+  const event = { type: "answer", idx, by: turn };
+  handleRemoteEvent(event);
+  socket.emit("gameEvent", { roomId, event });
+}
+
+
+
+
+function nextQuestion() {
+  const nextIndex = currentIndex + 1;
+
+  // لو خلصت كل الأسئلة
+  if (nextIndex >= gamePool.length) {
+    if (isSinglePlayer) {
+      showGameOver(calcWinner());
+    } else {
+      const event = { type: "gameOver", scores, winner: calcWinner() };
+      socket.emit("gameEvent", { roomId, event });
+    }
+    return;
+  }
+
+if (isSinglePlayer) {
+  // ❌ ما نستعملش handleRemoteEvent خالص في الفردي
+  currentIndex = nextIndex;
+  currentQuestion = gamePool[nextIndex];
+  currentChoices = mapAndShuffleChoices(currentQuestion);
+  renderQuestion();
+} else {
+  const nextQuestion = gamePool[nextIndex];
+  const nextChoices = mapAndShuffleChoices(nextQuestion);
+  const event = { type: "next", nextIndex, nextQuestion, nextChoices };
+  handleRemoteEvent(event);
+  socket.emit("gameEvent", { roomId, event });
+}
+
+}
+
+
+
+
+function handleLifeline(type) {
+  const event = { type: "lifeline", lifeline: type, player: turn };
+  handleRemoteEvent(event);
+  if (!isSinglePlayer) socket.emit("gameEvent", { roomId, event });
+}
+
+
+function handleRemoteEvent(event) {
+  if (event.type === "answer") {
+    clearInterval(timer);
+    const idx = event.idx;
+    const chosen = currentChoices[idx];
+    const buttons = choicesEl.querySelectorAll("button");
+    buttons.forEach((b) => b.classList.add("disabled"));
+
+    // تلوين الإجابة الصحيحة والخاطئة
+    buttons.forEach((b) => {
+      const i = Number(b.dataset.idx);
+      if (currentChoices[i].isCorrect) b.classList.add("correct");
+      if (i === idx && !currentChoices[i].isCorrect) b.classList.add("wrong");
+    });
+
+    if (event.correct) {
+      if (!isMuted) soundCorrect?.play().catch(() => {});
+      feedbackEl.style.color = "green";
+      feedbackEl.textContent = "✅ Correct!";
+    } else {
+      if (!isMuted) soundWrong?.play().catch(() => {});
+      feedbackEl.style.color = "red";
+      feedbackEl.textContent = "❌ Wrong!";
+    }
+
+    // ✨ استخدم النقاط القادمة من السيرفر
+    if (event.scores) {
+      scores = event.scores;
+    }
+
+    if (showExplanation && currentQuestion.explanation) {
+      const exp = document.createElement("div");
+      exp.className = "explanation";
+      exp.textContent = "💡 " + currentQuestion.explanation;
+      feedbackEl.appendChild(exp);
+    }
+
+    lockQuestionUI();
+    updateScoreboard();
+    updatePlayersPanel(); // ✨ تحديث قائمة اللاعبين مباشرة
   }
 
   if (event.type === "timeout") {
+    clearInterval(timer);
     feedbackEl.textContent = "⏰ Time's up!";
-    nextBtn.classList.remove("hidden");
     if (!isMuted) soundTimeout?.play().catch(() => {});
-    const buttons = choicesEl.querySelectorAll("button");
-    buttons.forEach((b) => b.classList.add("disabled"));
+    lockQuestionUI();
+    updateScoreboard();
+  }
+if (event.type === "next") {
+  if (isSinglePlayer) {
+    // تجاهل أي next جاي من handleRemoteEvent في وضع الفردي
+    
+    return;
   }
 
-  if (event.type === "next") {
-    currentIndex++;
-    if (currentIndex >= gamePool.length) {
-      currentQuestion = null;
-    } else {
-      currentQuestion = gamePool[currentIndex];
-      currentChoices = mapAndShuffleChoices(currentQuestion);
-    }
-    renderQuestion();
+  if (event.nextTurn) {
+    turn = event.nextTurn;
   }
+
+  currentIndex = event.nextIndex;
+  currentQuestion = event.nextQuestion;
+  currentChoices = event.nextChoices;
+
+  updatePlayersPanel();
+  updateScoreboard();
+  renderQuestion();
+}
+
+
 
   if (event.type === "lifeline") {
-    // ✅ تحديث lifeline بشكل صحيح
-    if (isSinglePlayer) {
-      lifelines.A[event.lifeline] = false;
-    } else {
-      lifelines[event.player][event.lifeline] = false;
-    }
+    if (event.player !== turn) return;
 
-    feedbackEl.style.color = "orange";
-    feedbackEl.textContent = `💡 ${event.lifeline.toUpperCase()} used`;
+    if (!lifelines[event.player]) lifelines[event.player] = { fifty: true, pass: true, consult: true };
+    lifelines[event.player][event.lifeline] = false;
+
     if (!isMuted) soundLifeline?.play().catch(() => {});
+    feedbackEl.style.color = "orange";
 
     if (event.lifeline === "fifty") {
-      let wrongIndices = currentChoices.map((c, i) => (c.isCorrect ? -1 : i)).filter((i) => i >= 0);
-      wrongIndices = shuffle(wrongIndices).slice(0, 2);
-      wrongIndices.forEach((idx) => {
+      feedbackEl.textContent = "💡 50:50 used";
+      let wrong = currentChoices
+        .map((c, i) => (c.isCorrect ? -1 : i))
+        .filter((i) => i >= 0);
+      wrong = shuffle(wrong).slice(0, 2);
+      wrong.forEach((idx) => {
         const b = choicesEl.querySelector(`button[data-idx='${idx}']`);
         if (b) b.style.visibility = "hidden";
       });
+      updateLifelineButtons();
     }
 
     if (event.lifeline === "pass") {
-      nextBtn.classList.remove("hidden");
+      feedbackEl.textContent = "💡 Passed — press Next to continue";
+      clearInterval(timer);
+      lockQuestionUI();
     }
 
     if (event.lifeline === "consult") {
+      feedbackEl.textContent = "💡 Consult: narrowed to two";
       const correctIdx = currentChoices.findIndex((c) => c.isCorrect);
-      const others = currentChoices.map((c, i) => i).filter((i) => i !== correctIdx);
-      const pickOne = shuffle(others)[0];
-      const keep = [correctIdx, pickOne];
-      currentChoices.forEach((c, i) => {
-        const b = choicesEl.querySelector(`button[data-idx='${i}']`);
-        if (b && !keep.includes(i)) b.style.visibility = "hidden";
+      const others = currentChoices.map((_, i) => i).filter((i) => i !== correctIdx);
+      const keepOther = shuffle(others)[0];
+      const keep = new Set([correctIdx, keepOther]);
+      currentChoices.forEach((_, i) => {
+        if (!keep.has(i)) {
+          const b = choicesEl.querySelector(`button[data-idx='${i}']`);
+          if (b) b.style.visibility = "hidden";
+        }
       });
+      updateLifelineButtons();
     }
 
     updateScoreboard();
+    updatePlayersPanel();
   }
+  if (event.type === "gameOver") {
+  showGameOver(event.winner);
 }
 
-// ---------- fetch helpers ----------
-async function smartFetchJSON(path) {
-  if (!path) return null;
-  const candidates = [ path, "./" + path, "./questions/" + path, path.replace(/^questions\//, "") ];
-  for (const p of candidates) {
-    try {
-      const res = await fetch(p, { cache: "no-store" });
-      if (res.ok) return await res.json();
-    } catch (_) {}
-  }
-  return null;
 }
 
-// ---------- start game ----------
+
+// ---------- بدء اللعبة ----------
 async function startGame() {
   if (!isMaster && !isSinglePlayer) {
     alert("Only Player A can start the game.");
@@ -462,6 +679,7 @@ async function startGame() {
 
   let bankFile = questionBankSelect?.value || "";
   let loaded = null;
+
   showExplanation = !!(showExplanationInput && showExplanationInput.checked);
 
   if (customBankInput?.files && customBankInput.files[0]) {
@@ -478,15 +696,10 @@ async function startGame() {
   } else {
     const bankFiles = [
       "Academic/questions_medicine.json",
-      "Academic/questions_medicine_2.json",
       "Academic/questions_misc.json",
-      "Academic/questions_misc_2.json",
       "Academic/questions_obgyn.json",
-      "Academic/questions_obgyn_2.json",
       "Academic/questions_pediatrics.json",
-      "Academic/questions_pediatrics_2.json",
       "Academic/questions_surgery.json",
-      "Academic/questions_surgery_2.json",
       "Academic/questions_physiology.json",
       "Academic/questions_ethics.json",
       "Academic/questions_microbiology.json",
@@ -508,27 +721,13 @@ async function startGame() {
         question: "What is the normal adult heart rate range?",
         choices: ["30–50 bpm", "60–100 bpm", "110–140 bpm", ">150 bpm"],
         answerIndex: 1,
-        explanation: "Normal resting HR for adults is typically 60–100 bpm.",
-        difficulty: "easy"
-      },
-      {
-        question: "Which vitamin deficiency causes scurvy?",
-        choices: ["Vitamin A", "Vitamin B12", "Vitamin C", "Vitamin D"],
-        answerIndex: 2,
-        explanation: "Vitamin C deficiency leads to impaired collagen synthesis → scurvy.",
-        difficulty: "easy"
-      },
-      {
-        question: "Which nerve is affected in carpal tunnel syndrome?",
-        choices: ["Ulnar nerve", "Median nerve", "Radial nerve", "Axillary nerve"],
-        answerIndex: 1,
-        explanation: "Compression of the median nerve in the carpal tunnel.",
+        explanation: "Normal resting HR is 60–100 bpm.",
         difficulty: "easy"
       }
     ];
   }
 
-  allQuestions = loaded;
+  allQuestions = uniqueQuestions(loaded);
   const difficulty = difficultySelect.value;
   timeLimit = clamp(parseInt((timeLimitInput?.value || "30"), 10), 0, 600);
   const numQuestions = clamp(parseInt((numQuestionsInput?.value || "10"), 10), 1, 500);
@@ -556,7 +755,7 @@ async function startGame() {
   }
 }
 
-// ---------- restart ----------
+// ---------- إعادة/مباراة جديدة ----------
 function restart() {
   clearInterval(timer);
   setupEl.classList.remove("hidden");
@@ -565,10 +764,9 @@ function restart() {
   roomSetupEl.classList.add("hidden");
   feedbackEl.textContent = "";
   nextBtn.classList.add("hidden");
-  if (!isMuted) { try { bgMusic.pause(); } catch(e){} }
+  try { bgMusic.pause(); } catch(e){}
 }
 
-// ---------- DOM listeners ----------
 startBtn.addEventListener("click", startGame);
 restartBtn.addEventListener("click", restart);
 rematchBtn.addEventListener("click", () => {
@@ -580,9 +778,12 @@ rematchBtn.addEventListener("click", () => {
   renderQuestion();
 });
 
+// ⭐ زر "التالي": الآن لصاحب الدور فقط
 nextBtn.addEventListener("click", () => {
   if (isSinglePlayer || myRole === turn) nextQuestion();
 });
+
+// المساعدات لصاحب الدور فقط
 use50Btn.addEventListener("click", () => {
   if (isSinglePlayer || myRole === turn) handleLifeline("fifty");
 });
@@ -593,6 +794,7 @@ useConsultBtn.addEventListener("click", () => {
   if (isSinglePlayer || myRole === turn) handleLifeline("consult");
 });
 
+// الثيم
 themeBtn.addEventListener("click", () => {
   const isDark = document.documentElement.getAttribute("data-theme") === "dark";
   if (isDark) {
@@ -604,10 +806,18 @@ themeBtn.addEventListener("click", () => {
   }
 });
 
+// كتم/إلغاء كتم الصوت — يشمل كل الأصوات
 muteBtn.addEventListener("click", () => {
   isMuted = !isMuted;
+
+  if (soundCorrect) soundCorrect.muted = isMuted;
+  if (soundWrong) soundWrong.muted = isMuted;
+  if (soundTimeout) soundTimeout.muted = isMuted;
+  if (soundLifeline) soundLifeline.muted = isMuted;
+  if (bgMusic) bgMusic.muted = isMuted;
+
   if (isMuted) {
-    try { bgMusic.pause(); } catch(e){}
+    try { bgMusic?.pause(); } catch(e){}
     muteBtn.textContent = "🔊 Unmute";
   } else {
     bgMusic?.play().catch(() => {});
@@ -615,6 +825,7 @@ muteBtn.addEventListener("click", () => {
   }
 });
 
+// تحميل بنك أسئلة مخصص يدويًا
 customBankInput.addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
@@ -627,3 +838,16 @@ customBankInput.addEventListener("change", async (e) => {
     alert("❌ Invalid JSON file.");
   }
 });
+
+// ---------- fetch helpers ----------
+async function smartFetchJSON(path) {
+  if (!path) return null;
+  const candidates = [ path, "./" + path, "./questions/" + path, path.replace(/^questions\//, "") ];
+  for (const p of candidates) {
+    try {
+      const res = await fetch(p, { cache: "no-store" });
+      if (res.ok) return await res.json();
+    } catch (_) {}
+  }
+  return null;
+}
